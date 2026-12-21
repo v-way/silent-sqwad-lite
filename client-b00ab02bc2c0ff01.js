@@ -103,11 +103,13 @@ window.squad={
   const words={stopAid:'取消救援',aid:'救援',stopSearch:'取消搜索',list:'物资',case:'搜索',take:'拾取',valuable:'拾取'};
   $('[data-op=use]').textContent=words[name]||'拾取';
  },
- screen(name){
+ screen(name,training=false){
+   body.classList.toggle('practice',training)
    if(name!==body.dataset.screen&&!['field','loot'].includes(name))reset();
    const old=body.dataset.screen;body.dataset.screen=name;
    if(['hub','depot'].includes(old)||['hub','depot'].includes(name))layout();
    if(!active){active=true;layout();canvas.focus()}
+   paintControls()
    if(!battle())$('#controls').classList.remove('scoped','grenadier')
  },
  poll(){
@@ -131,15 +133,84 @@ function local(el,ev){
 // refer to the oriented stage, so rotating a phone never swaps the axes twice.
 let prefs={touch_mode:0,sensitivity:100,button_alpha:85,layout:{}}
 let draft=null,selection='move',movingKey=null,direct=null
-const labels={move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'瞄准',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
+const labels={hp:'血条',move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'瞄准',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
+const hp=document.createElement('button')
+hp.dataset.op='hp'
+hp.ariaLabel='血条'
+$('#touchHud').appendChild(hp)
+const pauseLayout=document.createElement('button')
+pauseLayout.id='pauseLayout'
+pauseLayout.textContent='调整按键布局'
+pauseLayout.onclick=()=>{inputMode(true);editControls()}
+stage.appendChild(pauseLayout)
+let layouts=[],activeSlot=0,undos=[],snap=true,liveEdit=false
+const clonePage=v=>JSON.parse(JSON.stringify(v))
+const hudKeys=['slot1','slot2','map','hp']
+function saveUndo(){
+ undos.push(clonePage(draft))
+ if(undos.length>50)undos.shift()
+}
+function switchLayout(index){
+ layouts[activeSlot]=draft
+ activeSlot=index
+ draft=layouts[index]||{}
+ undos=[]
+ paintControls()
+}
+function preset(fingers){
+ saveUndo()
+ const buttons={
+  move:[.145,.765,1],aim:[.856,.765,1],med:[.285,.86,.92],bag:[.285,.695,.92],
+  reload:[.715,.86,.92],scope:[.921,.50,1.05],special:[.827,.50,.9],fire:[.086,.48,1.16],
+  use:[.685,.68,.9],hold:[.685,.55,.9],loot:[.685,.42,.9],pause:[.751,.087,.84],
+  slot1:[.425,.91,.85],slot2:[.563,.91,.85],map:[.9,.145,.95],hp:[.49,.795,.9]
+ }
+ if(fingers>=3){buttons.fire=[.19,.205,1.3];buttons.bag=[.064,.467,.94]}
+ if(fingers===4){buttons.scope=[.941,.265,1.14];buttons.map=[.684,.17,.92];buttons.pause=[.334,.08,.85]}
+ draft=Object.fromEntries(Object.entries(buttons).map(([id,[x,y,s]])=>[id,{x,y,s}]))
+ paintControls()
+}
+function nudge(x,y){
+ saveUndo()
+ const v=selectedSize()
+ v.x=clamp(v.x+x/stage.clientWidth,0,1);v.y=clamp(v.y+y/stage.clientHeight,0,1)
+ paintControls()
+}
+function guideMove(x,y){
+ for(const [key,value,axis] of [['x',x,stage.clientWidth],['y',y,stage.clientHeight]]){
+  let nearest=.5,diff=Math.abs(.5-value)
+  if(snap)for(const other of targets()){
+   if(targetId(other)===selection||!other.offsetWidth)continue
+   const candidate=bounds(other)[key]
+   if(Math.abs(candidate-value)<diff){diff=Math.abs(candidate-value);nearest=candidate}
+  }
+  const align=snap&&diff*axis<6
+  selectedSize()[key]=clamp(align?nearest:value,0,1)
+  $('#controls').style.setProperty('--line-'+key,align?nearest*100+'%':'-50px')
+ }
+}
+function sendHud(page){
+ const out={}
+ for(const id of hudKeys){
+  if(!page[id])continue
+  const el=targetFor(id)
+  const x=parseFloat(el.style.getPropertyValue('--px')),y=parseFloat(el.style.getPropertyValue('--py'))
+  out[id]={x:(x-canvas.offsetLeft)/canvas.clientWidth,y:(y-canvas.offsetTop)/canvas.clientHeight,
+   w:parseFloat(el.style.getPropertyValue('--pw'))/canvas.clientWidth,h:parseFloat(el.style.getPropertyValue('--ph'))/canvas.clientHeight,a:page[id].a??100}
+ }
+ if(queue.at(-1)?.[0]==='hudLayout')queue.pop()
+ send('hudLayout',out)
+}
+
 const editor=document.createElement('div')
 editor.id='layoutEditor'
 editor.hidden=true
 editor.innerHTML=`
 <div class="editHead"><b id="selectedKey"></b><button id="dock">移栏</button><button id="layoutReset">重置全部</button><button id="discardLayout">取消</button><button id="saveLayout" class="main">保存</button></div>
+<div class="editRow"><button data-slot="0">方案 1</button><button data-slot="1">方案 2</button><button data-slot="2">方案 3</button><button data-preset="2">二指</button><button data-preset="3">三指</button><button data-preset="4">四指</button></div>
 <div class="editRow">大小<button id="shrink">−</button><input type="range" min="60" max="190" step="5" id="scaleKey" aria-label="按键大小"><button id="grow">＋</button><strong id="keySize"></strong></div>
 <div class="editRow">不透明度<input type="range" min="20" max="100" step="5" id="fadeKey" aria-label="按键不透明度"><strong id="keyAlpha"></strong><button id="clearKey">单键复位</button></div>
-<small>拖动左右摇杆或按钮调整位置 · 移栏可让出遮挡区域</small>`
+<div class="editRow"><button id="undoEdit">撤销</button><button id="snapEdit">对齐 ✓</button><span>微调</span><button data-step="-1,0">←</button><button data-step="0,-1">↑</button><button data-step="0,1">↓</button><button data-step="1,0">→</button></div>`
 const arrange=document.createElement('button')
 arrange.id='arrange'
 arrange.textContent='按键布局'
@@ -163,10 +234,17 @@ function place(el,v){
  const id=targetId(el),stick=el.classList.contains('stick')
  const unit=parseFloat(stage.style.getPropertyValue(stick?(id==='aim'?'--fire-stick':'--stick'):'--u'))
  const base=Math.max(stick?64:36,Math.round(unit*v.s))
- const w=Math.min(stage.clientWidth,Math.round(base*(['hold','use','loot','slot1','slot2'].includes(id)?1.62:1)))
- const h=Math.min(stage.clientHeight,base)
- const x=clamp(v.x*stage.clientWidth,w/2,stage.clientWidth-w/2)
- const y=clamp(v.y*stage.clientHeight,h/2,stage.clientHeight-h/2)
+ let w=Math.min(stage.clientWidth,Math.round(base*(['hold','use','loot','slot1','slot2'].includes(id)?1.62:1)))
+ let h=Math.min(stage.clientHeight,base)
+ let left=0,top=0
+ if(hudKeys.includes(id)){
+  left=canvas.offsetLeft;top=canvas.offsetTop
+  w=Math.round(canvas.clientWidth*(id==='hp'?.276:id==='map'?.17:.137)*v.s)
+  h=Math.round(canvas.clientHeight*(id==='hp'?.032:id==='map'?.215:.124)*v.s)
+ }
+ const x=clamp(v.x*stage.clientWidth,left+w/2,stage.clientWidth-left-w/2)
+ let y=clamp(v.y*stage.clientHeight,top+h/2,stage.clientHeight-top-h/2)
+ if(!draft&&body.classList.contains("practice")&&!hudKeys.includes(id)&&x+w/2>canvas.offsetLeft+canvas.clientWidth*.72&&y-h/2<canvas.offsetTop+canvas.clientHeight*.10)y=canvas.offsetTop+canvas.clientHeight*.115+h/2
  el.classList.add('placed')
  el.style.setProperty('--px',x+'px');el.style.setProperty('--py',y+'px')
  el.style.setProperty('--pw',w+'px');el.style.setProperty('--ph',h+'px')
@@ -177,6 +255,7 @@ function paintControls(){
  controls.dataset.scheme=mode
  controls.style.setProperty('--alpha',prefs.button_alpha/100)
  const page=draft||prefs.layout[mode]||{}
+ controls.classList.toggle("hasFire",!!page.fire)
  for(const el of targets()){
   const id=targetId(el)
   el.dataset.label=labels[id]
@@ -185,6 +264,8 @@ function paintControls(){
   if(page[id])place(el,page[id]);else el.classList.remove('placed')
  }
  if(draft){
+  for(const btn of editor.querySelectorAll('[data-slot]'))btn.classList.toggle('current',Number(btn.dataset.slot)===activeSlot)
+  $('#undoEdit').disabled=!undos.length
   $('#selectedKey').textContent=labels[selection]
   const size=Math.round((page[selection]?.s||1)*100),alpha=page[selection]?.a??prefs.button_alpha
   $('#keySize').textContent=size+'%'
@@ -192,6 +273,7 @@ function paintControls(){
   $('#scaleKey').value=size
   $('#fadeKey').value=alpha
  }
+ if(canvas.clientWidth&&(battle()||liveEdit||body.dataset.screen==='pause'))sendHud(page)
 }
 // Keep a pending edit until the engine has written it to this edition's
 // filesystem. Reloading immediately after Save must not discard the change.
@@ -200,7 +282,7 @@ let configured=false,pendingEdit=null
 try{
  const saved=JSON.parse(localStorage.getItem(editKey))
  if(saved&&[0,1,2].includes(saved.mode)&&saved.page&&typeof saved.page==='object'&&
-    Object.entries(saved.page).every(([id,v])=>Object.hasOwn(labels,id)&&v&&
+    Object.entries(saved.page).every(([id,v])=>id==='_sets'||id==='_slot'||Object.hasOwn(labels,id)&&v&&
      [v.x,v.y,v.s].every(Number.isFinite)&&v.s>=.6&&v.s<=1.9))pendingEdit=saved
 }catch{}
 function saveEdit(mode,page){
@@ -228,7 +310,15 @@ function configure(options){
 function editControls(){
  reset()
  selection='move'
- draft=JSON.parse(JSON.stringify(prefs.layout[prefs.touch_mode]||{}))
+ const saved=clonePage(prefs.layout[prefs.touch_mode]||{})
+ activeSlot=saved._slot||0
+ layouts=saved._sets||[{}, {}, {}]
+ delete saved._sets;delete saved._slot
+ layouts[activeSlot]=saved
+ draft=saved;undos=[]
+ liveEdit=body.dataset.screen==='pause'
+ if(liveEdit)send('editPause',true)
+ stage.classList.toggle('liveEdit',liveEdit)
  stage.classList.add('editing')
  editor.hidden=false
  editor.classList.remove('lower')
@@ -237,15 +327,26 @@ function editControls(){
 function finishEdit(save){
  if(!draft)return
  if(save){
-  prefs.layout[prefs.touch_mode]=draft
-  saveEdit(prefs.touch_mode,draft)
+  layouts[activeSlot]=draft
+  const page={...draft,_slot:activeSlot,_sets:layouts}
+  prefs.layout[prefs.touch_mode]=page
+  saveEdit(prefs.touch_mode,page)
  }
  draft=null;movingKey=null;editor.hidden=true
- stage.classList.remove('editing')
+ if(liveEdit)send('editPause',false)
+ liveEdit=false
+ stage.classList.remove('editing','liveEdit')
  paintControls()
  canvas.focus()
 }
+for(const el of editor.querySelectorAll('[data-preset]'))el.onclick=()=>preset(Number(el.dataset.preset))
+for(const el of editor.querySelectorAll('[data-slot]'))el.onclick=()=>switchLayout(Number(el.dataset.slot))
+for(const el of editor.querySelectorAll('[data-step]'))el.onclick=()=>nudge(...el.dataset.step.split(',').map(Number))
+$('#undoEdit').onclick=()=>{if(undos.length){draft=undos.pop();paintControls()}}
+$('#snapEdit').onclick=e=>{snap=!snap;e.target.textContent=snap?'对齐 ✓':'对齐 ×'}
+for(const slider of editor.querySelectorAll('input'))slider.onpointerdown=saveUndo
 function resizeKey(step){
+ saveUndo()
  const v=selectedSize()
  v.s=clamp(Math.round((v.s+step)*100)/100,.6,1.9)
  paintControls()
@@ -254,9 +355,9 @@ $('#shrink').onclick=()=>resizeKey(-.1)
 $('#grow').onclick=()=>resizeKey(.1)
 $('#scaleKey').oninput=e=>{selectedSize().s=Number(e.target.value)/100;paintControls()}
 $('#fadeKey').oninput=e=>{selectedSize().a=Number(e.target.value);paintControls()}
-$('#clearKey').onclick=()=>{delete draft[selection];paintControls()}
+$('#clearKey').onclick=()=>{saveUndo();delete draft[selection];paintControls()}
 $('#dock').onclick=()=>editor.classList.toggle('lower')
-$('#layoutReset').onclick=()=>{draft={};paintControls()}
+$('#layoutReset').onclick=()=>{saveUndo();draft={};paintControls()}
 $('#discardLayout').onclick=()=>finishEdit(false)
 $('#saveLayout').onclick=()=>finishEdit(true)
 window.addEventListener('keydown',e=>{
@@ -270,15 +371,19 @@ function editPointer(e,el){
  if(e.type==='pointerdown'&&!movingKey){
   selection=targetId(el)
   const [x,y]=local(stage,e),v=bounds(el)
-  movingKey={pointer:e.pointerId,dx:v.x-x,dy:v.y-y}
+  movingKey={pointer:e.pointerId,moved:false,dx:v.x-x,dy:v.y-y}
   el.setPointerCapture(e.pointerId)
   paintControls()
  }else if(movingKey?.pointer===e.pointerId){
   if(e.type==='pointermove'){
-   const [x,y]=local(stage,e),v=selectedSize()
-   v.x=clamp(x+movingKey.dx,0,1);v.y=clamp(y+movingKey.dy,0,1)
+   if(!movingKey.moved){saveUndo();movingKey.moved=true}
+   const [x,y]=local(stage,e)
+   guideMove(x+movingKey.dx,y+movingKey.dy)
    paintControls()
-  }else movingKey=null
+  }else {
+   movingKey=null
+   for(const axis of ['x','y'])$('#controls').style.removeProperty('--line-'+axis)
+  }
  }
  return true
 }
@@ -378,6 +483,9 @@ canvas.addEventListener('pointerdown',e=>{
  if(e.pointerType==='mouse'&&!turned&&!touch)return;
  if(e.pointerType!=='mouse'&&!touch)inputMode(true);
  const pos=local(canvas,e);
+ if(battle()&&body.classList.contains('practice')&&pos[1]>.018&&pos[1]<.091&&pos[0]>.728&&pos[0]<.992){
+  send('practice',pos[0]<.865?'reset':'exit');e.preventDefault();e.stopImmediatePropagation();return
+ }
  if(battle()&&!(body.dataset.screen==='loot'&&pos[0]>=.24&&pos[0]<=.48&&pos[1]>=.21&&pos[1]<=.56)){
   if(prefs.touch_mode===2&&touch&&!$('#controls').classList.contains('scoped')&&beginControl(e,canvas,'direct')){
    const state=direct={id:e.pointerId,pos,fire:false}
