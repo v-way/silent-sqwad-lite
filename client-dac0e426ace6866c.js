@@ -1,5 +1,25 @@
 'use strict';
 const $=s=>document.querySelector(s),stage=$('#stage'),canvas=$('#canvas'),body=document.body;
+// Leave normal wheel events, taps and independent stick pointers to the game.
+const captureGesture={capture:true,passive:false}
+function blockPageZoom(event){
+ if(event.cancelable)event.preventDefault()
+}
+for(const type of ['gesturestart','gesturechange','gestureend','dblclick']){
+ window.addEventListener(type,blockPageZoom,captureGesture)
+}
+window.addEventListener('touchmove',e=>{
+ if(e.touches.length>1)blockPageZoom(e)
+},captureGesture)
+window.addEventListener('wheel',e=>{
+ if(e.ctrlKey||e.metaKey){blockPageZoom(e);e.stopImmediatePropagation()}
+},captureGesture)
+window.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&(['+','=','-','_','0'].includes(e.key)||
+    ['Equal','Minus','Digit0','NumpadAdd','NumpadSubtract','Numpad0'].includes(e.code))){
+  blockPageZoom(e);e.stopImmediatePropagation()
+ }
+},captureGesture)
 let turned=false,vertical=false,active=false;
 let touch=matchMedia('(pointer:coarse)').matches;
 const queue=[],points=new Map();
@@ -66,6 +86,8 @@ function layout(){
  const factor=Math.floor(Math.min(w/8,(h-(menu?34:0))/5))/160;
  magnification=vertical&&upright?2.15:h<=500?1.72:h<=820&&touch?1.38:touch?1.24:1.12;
  const gutter=(w-factor*1280)/2;
+ stage.style.setProperty('--screen-h',h+'px')
+ stage.style.setProperty('--above-nav',Math.ceil((h-factor*800)/2+factor*123)+'px');
  stage.classList.toggle('wings',gutter>=key+20 && h>300);
  stage.style.setProperty('--rail',Math.max(12,Math.min(w*.06,(gutter-key)/2))+'px');
  stage.style.setProperty('--inset',Math.max(14,Math.min(w*.035,(gutter-span)/2))+'px');
@@ -134,6 +156,7 @@ window.squad={
   $('[data-op=use]').textContent=words[name]||'拾取';
  },
  screen(name,training=false){
+   if(name!=='hub')showTools(false)
    body.classList.toggle('practice',training)
    if(name!==body.dataset.screen&&!['field','loot'].includes(name))reset();
    const old=body.dataset.screen;body.dataset.screen=name;
@@ -248,7 +271,28 @@ const arrange=document.createElement('button')
 arrange.id='arrange'
 arrange.textContent='按键布局'
 arrange.onclick=()=>{inputMode(true);editControls()}
-$('#tools').prepend(arrange)
+const tools=$('#tools'),more=document.createElement('button'),quick=document.createElement('div')
+more.id='more'
+more.setAttribute('aria-controls','quickTools')
+quick.id='quickTools'
+quick.append(arrange,...tools.querySelectorAll('button:not(#fieldNotice)'))
+tools.append(more,quick)
+function showTools(open){
+ quick.hidden=!open
+ more.setAttribute('aria-expanded',String(open))
+ more.textContent=open?'收起  ⌄':'•••  更多'
+}
+showTools(false)
+more.onclick=()=>showTools(quick.hidden)
+quick.addEventListener('click',e=>{if(e.target.closest('button'))showTools(false)})
+document.addEventListener('pointerdown',e=>{
+ if(!quick.hidden&&!tools.contains(e.target))showTools(false)
+},true)
+document.addEventListener('keydown',e=>{
+ if(!quick.hidden&&e.key==='Escape'){
+  showTools(false);more.focus();e.preventDefault();e.stopImmediatePropagation()
+ }
+},true)
 stage.appendChild(editor)
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
 const targets=()=>Array.from(document.querySelectorAll('#controls button,#controls .stick'))
@@ -667,7 +711,7 @@ window.squadPrepareAudio=async()=>{
     for(const key of ['safe','runtime'])url.searchParams.delete(key)
     location.replace(url.href)
    }
-   $('#tools').appendChild(sound)
+   quick.appendChild(sound)
   }
  }
 }
