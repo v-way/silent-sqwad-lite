@@ -2,7 +2,7 @@
 // The original game pack already contains each material as an imported
 // texture. Reuse the embedded WebP streams instead of downloading a second set.
 window.terrain=(()=>{
- const names={frost:'霜线试验站',port:'潮汐港',ridge:'赤岩矿区',dam:'云岭水库',polar:'极夜冻原'}
+ const names={frost:'霜线试验站',port:'潮汐港',ridge:'赤岩矿区',dam:'云岭水库',polar:'极夜冻原',school:'学校'}
  const list=document.querySelector('#list'),info=document.querySelector('#info')
  let worker,prepared='',retryAt=0
  const sources={}
@@ -16,18 +16,21 @@ window.terrain=(()=>{
  const key=(map,index)=>map+'/'+index
  const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})
  const store=mode=>db.transaction('tiles',mode).objectStore('tiles')
- const count=m=>SQ.plans[m].size[0]*SQ.plans[m].size[1]/(m==='frost'?1536*1600:1280*1080)
- const size=m=>m==='frost'?1538*1602*3:1282*1082*3
+ const count=m=>m==="school"?SQ.school.length:SQ.plans[m].size[0]*SQ.plans[m].size[1]/(m==='frost'?1536*1600:1280*1080)
+ const size=(m,i)=>m==='school'?SQ.school[i][0]:m==='frost'?1538*1602*3:1282*1082*3
  function refresh(){
   for(const [map,u] of Object.entries(rows)){
-   let n=0
-   for(let i=0;i<count(map);i++)if(saved.has(key(map,i)))n++
+   let n=0,total=0,done=0
+   for(let i=0;i<count(map);i++){
+    total+=size(map,i)
+    if(saved.has(key(map,i))){n++;done+=size(map,i)}
+   }
    u.bar.value=n/count(map)
-   u.status.textContent=n+'/'+count(map)+' 块 · 已存 '+Math.ceil(n*size(map)/1e6)+' / '+Math.ceil(count(map)*size(map)/1e6)+' MB'
+   u.status.textContent=n+'/'+count(map)+' 块 · 已存 '+(done/1e6).toFixed(1)+' / '+(total/1e6).toFixed(1)+' MB'
    u.save.closest('.row').classList.toggle('running',batch===map)
    u.save.disabled=!db||n===count(map)||!!active||u.clearing===true
    const progress=n&&n*100<count(map)?'<1':Math.floor(n*100/count(map))
-   u.save.textContent=batch===map?'暂停 '+progress+'%':n===count(map)?'完成':n?'继续':'预生成'
+   u.save.textContent=batch===map?'暂停 '+progress+'%':n===count(map)?'完成':n?'继续':map==='school'?'下载':'预生成'
    u.clear.disabled=!db||!n||!!batch||!!busy?.save||u.clearing===true
   }
  }
@@ -46,7 +49,8 @@ window.terrain=(()=>{
   requested=map
   if(!db||!rows[map]||active||rows[map].clearing)return
   requested=''
-  info.textContent='正在生成'+names[map]+'，可切换地图，已完成的部分会保留。'
+  info.textContent=(map==='school'?'正在下载':'正在生成')+names[map]+'，可切换地图，已完成的部分会保留。'
+  if(batch!==map)stopDownload()
   batch=map;refresh();pump()
  }
  for(const [map,title] of Object.entries(names)){
@@ -56,10 +60,10 @@ window.terrain=(()=>{
   el.querySelector('b').textContent=title;list.appendChild(el)
   const [save,clear]=el.querySelectorAll('button')
   rows[map]={save,clear,status:el.querySelector('span'),bar:el.querySelector('progress')}
-  rows[map].bar.setAttribute('aria-label',title+'生成进度')
+  rows[map].bar.setAttribute('aria-label',title+'缓存进度')
   save.onclick=()=>{
    if(batch!==map){start(map);return}
-   batch='';info.textContent=title+'已暂停，已完成的部分会保留。';refresh()
+   stopDownload();batch='';info.textContent=title+'已暂停，已完成的部分会保留。';refresh()
   }
   clear.onclick=async()=>{
    rows[map].clearing=true;refresh()
@@ -81,6 +85,41 @@ window.terrain=(()=>{
    ready.set(index,bytes)
   }
  }
+ // The campus uses its own compressed tiles. Keep them compressed in
+ // IndexedDB and let Godot decode only the ones in the camera window.
+ async function schoolTile(index){
+  const [length,hash]=SQ.school[index]
+  const job=busy
+  for(let attempt=0;attempt<3;attempt++){
+   const ctrl=job.controller=new AbortController()
+   const timer=setTimeout(()=>ctrl.abort(),8000)
+   try{
+    const file='terrain/school/'+index+'.webp'
+    const site=window.SQ.delivery
+    const url=attempt===1&&site?.rev&&location.hostname==='v-way.github.io'
+     ?'https://cdn.jsdelivr.net/gh/v-way/'+site.repo+'@'+site.rev+'/'+file
+     :file+'?v='+hash
+    const response=await fetch(url,{signal:ctrl.signal,cache:attempt?'reload':'default'})
+    if(!response.ok)throw Error('学校地形请求失败')
+    const bytes=new Uint8Array(await response.arrayBuffer())
+    if(bytes.length!==length)throw Error('学校地形不完整')
+    if(window.crypto?.subtle){
+     const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
+     const tag=Array.from(digest.slice(0,8),v=>v.toString(16).padStart(2,'0')).join('')
+     if(tag!==hash)throw Error('学校地形版本不符')
+    }
+    return bytes
+   }catch(error){
+    if(job.cancelled)return null
+    if(attempt===2)throw error
+   }finally{clearTimeout(timer)}
+  }
+ }
+ function stopDownload(){
+  if(!busy?.controller)return
+  busy.cancelled=true
+  busy.controller.abort()
+ }
  async function pump(){
   if(!initialized||busy)return
   let map=active,index
@@ -94,7 +133,7 @@ window.terrain=(()=>{
   }else if(batch){
    map=batch;index=0
    while(index<count(map)&&saved.has(key(map,index)))index++
-   if(index===count(map)){batch='';info.textContent=names[map]+'已生成，可直接开局。';refresh();return}
+   if(index===count(map)){batch='';info.textContent=names[map]+'已缓存，可直接开局。';refresh();return}
   }else return
   if(Date.now()<retryAt)return
   busy={map,index,save:!active}
@@ -102,20 +141,27 @@ window.terrain=(()=>{
   if(saved.has(id)){
    try{
     const bytes=await req(store('readonly').get(id))
-    if(bytes?.byteLength===size(map)){
+    if(bytes?.byteLength===size(map,index)){
      remember(map,index,bytes);busy=null;pump();return
     }
    }catch{}
    saved.delete(id);refresh()
   }
   try{
+   if(map==='school'){
+    if((active||batch)!==map){busy=null;refresh();pump();return}
+    const bytes=await schoolTile(index)
+    if(!bytes||busy.cancelled){busy=null;refresh();pump();return}
+    await receive({data:{map,index,bytes}})
+    return
+   }
    if(prepared!==map)await prepare(map)
    if((active||batch)!==map){busy=null;refresh();pump();return}
    worker.postMessage({map,index})
   }catch(e){groundFailed(e)}
  }
  const receive=async({data:{map,index,bytes}})=>{
-  if(bytes.length!==size(map))return groundFailed(Error('地形尺寸错误'))
+  if(bytes.length!==size(map,index))return groundFailed(Error('地形尺寸错误'))
   retry.hidden=true;retryAt=0
   if(busy.save&&batch===map){
    try{
@@ -136,7 +182,7 @@ window.terrain=(()=>{
   worker?.terminate();worker=null;prepared=''
   const map=busy?.map
   busy=null
-  if(map&&map===batch){batch='';info.textContent=names[map]+'生成失败，点地图按钮重试。'}
+  if(map&&map===batch){batch='';info.textContent=names[map]+'加载失败，点地图按钮重试。'}
   refresh()
   if(map&&map===active){
    retry.textContent='地形加载失败，点此重试'
@@ -211,7 +257,8 @@ window.terrain=(()=>{
  return {
   download:start,
   view(map,ids){
-   if(map&&batch){info.textContent='已暂停生成'+names[batch]+'，对局结束后可继续。';batch=''}
+   if(busy?.controller&&(busy.map!==map||!ids.includes(busy.index)))stopDownload()
+   if(map&&batch){info.textContent='已暂停缓存'+names[batch]+'，对局结束后可继续。';batch=''}
    if(map!==active){ready.clear();cache.clear();retry.hidden=true;retryAt=0}
    active=map;wanted=ids
    for(const i of ready.keys())if(!ids.includes(i))ready.delete(i)
