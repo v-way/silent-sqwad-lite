@@ -18,7 +18,7 @@ function reset(){
  releaseControls()
 }
 function inputMode(value){
- touch=value;body.classList.toggle('touch',touch);$('#mode').textContent=touch?'切至键鼠':'切至触控';reset()
+ touch=value;updateRenderMode();body.classList.toggle('touch',touch);$('#mode').textContent=touch?'切至键鼠':'切至触控';reset()
 }
 let magnification=1
 // Measure actual engine frames, not the browser's display refresh rate.
@@ -77,6 +77,7 @@ function layout(){
  const hud=$('#touchHud');
  for(const k of ['top','left','width','height'])hud.style[k]=canvas.style[k];
  backing();reset();paintControls()
+ if(!editor.hidden)resetDock()
 }
 async function landscape(){
  try{if(!document.fullscreenElement&&document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen()}catch{}
@@ -108,11 +109,20 @@ window.squad={
  },
  takeMusic(){const bytes=musicData;musicData=null;return bytes},
  configure,editControls,
- scope(enabled,optic,grenade){
+ actions(mask){
+  for(const [i,key] of ['med','reload','fire','slot1','slot2'].entries()){
+   $('#controls [data-op='+key+']').classList.toggle('unavailable',!(mask&(1<<i)))
+  }
+ },
+ scope(mask){
+  const enabled=!!(mask&1),optic=!!(mask&2),grenade=!!(mask&4)
   const panel=$('#controls')
   panel.classList.toggle('scoped',enabled)
   panel.classList.toggle('grenadier',grenade)
-  $('[data-op=scope]').textContent=enabled?'收镜':optic?'开镜':'瞄准'
+  panel.classList.toggle('optic',optic)
+  const button=$('[data-op=scope]')
+  button.setAttribute('aria-label',enabled?'收镜':'开镜')
+  button.setAttribute('aria-pressed',String(enabled))
   aimStick.classList.remove('firing')
   if(enabled)endDirect()
  },
@@ -132,7 +142,7 @@ window.squad={
    if(['hub','depot'].includes(old)||['hub','depot'].includes(name))layout();
    if(!active){active=true;layout();canvas.focus()}
    paintControls()
-   if(!battle())$('#controls').classList.remove('scoped','grenadier')
+   if(!battle())$('#controls').classList.remove('scoped','grenadier','optic')
  },
  poll(){
   sampleBattle()
@@ -156,7 +166,7 @@ function local(el,ev){
 // refer to the oriented stage, so rotating a phone never swaps the axes twice.
 let prefs={touch_mode:0,sensitivity:100,button_alpha:85,layout:{}}
 let draft=null,selection='move',movingKey=null,direct=null
-const labels={hp:'血条',move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'瞄准',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
+const labels={hp:'血条',move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'开镜',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
 const hp=document.createElement('button')
 hp.dataset.op='hp'
 hp.ariaLabel='血条'
@@ -229,7 +239,7 @@ const editor=document.createElement('div')
 editor.id='layoutEditor'
 editor.hidden=true
 editor.innerHTML=`
-<div class="editHead"><b id="selectedKey"></b><button id="dock">移栏</button><button id="layoutReset">重置全部</button><button id="discardLayout">取消</button><button id="saveLayout" class="main">保存</button></div>
+<div class="editHead"><b id="selectedKey" title="拖动工具栏"></b><button id="fold" aria-label="收起工具栏">−</button><button id="dock" aria-label="移到另一侧">⇅</button><button id="layoutReset">重置全部</button><button id="discardLayout">取消</button><button id="saveLayout" class="main">保存</button></div>
 <div class="editRow"><button data-slot="0">方案 1</button><button data-slot="1">方案 2</button><button data-slot="2">方案 3</button><button data-preset="2">二指</button><button data-preset="3">三指</button><button data-preset="4">四指</button></div>
 <div class="editRow">大小<button id="shrink">−</button><input type="range" min="60" max="190" step="5" id="scaleKey" aria-label="按键大小"><button id="grow">＋</button><strong id="keySize"></strong></div>
 <div class="editRow">不透明度<input type="range" min="20" max="100" step="5" id="fadeKey" aria-label="按键不透明度"><strong id="keyAlpha"></strong><button id="clearKey">单键复位</button></div>
@@ -312,14 +322,18 @@ function saveEdit(mode,page){
  try{localStorage.setItem(editKey,JSON.stringify(pendingEdit))}catch{}
  send('layout',mode,page)
 }
-function configure(options){
- const nextMode=options.render_mode||0
+function updateRenderMode(){
+ const nextMode=touch?(prefs.render_mode||0):(prefs.desktop_render??1)
  if(renderMode!==nextMode){
   renderMode=nextMode
   limited=false
   lastFrame=0
   if(active)backing()
  }
+}
+function configure(options){
+ prefs=options
+ updateRenderMode()
  if(!configured&&pendingEdit){
   const {mode,page}=pendingEdit
   options.layout[mode]=page
@@ -333,7 +347,6 @@ function configure(options){
   })
  }
  configured=true
- prefs=options
  paintControls()
 }
 function editControls(){
@@ -350,7 +363,7 @@ function editControls(){
  stage.classList.toggle('liveEdit',liveEdit)
  stage.classList.add('editing')
  editor.hidden=false
- editor.classList.remove('lower')
+ resetDock()
  paintControls()
 }
 function finishEdit(save){
@@ -385,7 +398,51 @@ $('#grow').onclick=()=>resizeKey(.1)
 $('#scaleKey').oninput=e=>{selectedSize().s=Number(e.target.value)/100;paintControls()}
 $('#fadeKey').oninput=e=>{selectedSize().a=Number(e.target.value);paintControls()}
 $('#clearKey').onclick=()=>{saveUndo();delete draft[selection];paintControls()}
-$('#dock').onclick=()=>editor.classList.toggle('lower')
+let dragBar=null
+function positionBar(x,y){
+ const w=stage.clientWidth,h=stage.clientHeight
+ editor.style.transform='none'
+ editor.style.bottom='auto'
+ editor.style.left=clamp(x,0,Math.max(0,w-editor.offsetWidth))+'px'
+ editor.style.top=clamp(y,0,Math.max(0,h-editor.offsetHeight))+'px'
+}
+function foldBar(fold){
+ editor.classList.toggle('folded',fold)
+ $('#fold').textContent=fold?'+':'−'
+ $('#fold').setAttribute('aria-label',fold?'展开工具栏':'收起工具栏')
+}
+function resetDock(){
+ dragBar=null
+ foldBar(false)
+ editor.style.cssText=''
+ editor.classList.remove('lower')
+}
+$('#fold').onclick=()=>{
+ const x=editor.offsetLeft-(editor.style.transform==="none"?0:editor.offsetWidth/2),y=editor.offsetTop
+ foldBar(!editor.classList.contains('folded'))
+ positionBar(x,y)
+}
+$('#dock').onclick=()=>{
+ const lower=editor.offsetTop+editor.offsetHeight/2<stage.clientHeight/2
+ editor.style.cssText=''
+ editor.classList.toggle('lower',lower)
+}
+const handle=$('#selectedKey')
+handle.onpointerdown=e=>{
+ if(dragBar)return
+ const [x,y]=local(stage,e)
+ dragBar={id:e.pointerId,x:x*stage.clientWidth-editor.offsetLeft+(editor.style.transform==="none"?0:editor.offsetWidth/2),y:y*stage.clientHeight-editor.offsetTop}
+ handle.setPointerCapture(e.pointerId)
+ e.preventDefault()
+}
+handle.onpointermove=e=>{
+ if(dragBar?.id!==e.pointerId)return
+ const [x,y]=local(stage,e)
+ positionBar(x*stage.clientWidth-dragBar.x,y*stage.clientHeight-dragBar.y)
+}
+handle.onlostpointercapture=handle.onpointerup=handle.onpointercancel=e=>{
+ if(dragBar?.id===e.pointerId)dragBar=null
+}
 $('#layoutReset').onclick=()=>{saveUndo();draft={};paintControls()}
 $('#discardLayout').onclick=()=>finishEdit(false)
 $('#saveLayout').onclick=()=>finishEdit(true)
@@ -456,7 +513,7 @@ function vector(el,x,y){
   el.classList.toggle('directed',power>0);
   if(power>0)el.style.setProperty('--bearing',Math.atan2(y,x)+'rad')
  }
- const fire=!isMove&&prefs.touch_mode===0&&mag>1&&!$('#controls').classList.contains('scoped');
+ const fire=!isMove&&mag>1&&!$('#controls').classList.contains('scoped');
  el.classList.toggle('firing',fire);
  send(el.id,x,y,fire)
 }
