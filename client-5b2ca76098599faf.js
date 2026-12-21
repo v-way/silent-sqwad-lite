@@ -20,13 +20,33 @@ function reset(){
 function inputMode(value){
  touch=value;body.classList.toggle('touch',touch);$('#mode').textContent=touch?'切至键鼠':'切至触控';reset()
 }
-let magnification=1;
+let magnification=1
+// Measure actual engine frames, not the browser's display refresh rate.
+// Start at the requested density. A reduction lasts only for this match.
+let renderMode=0,limited=false,since=0,samples=0,lastFrame=0,grace=0
+function sampleBattle(){
+ if(renderMode!==0||limited||!touch||!battle()||document.hidden)return
+ const now=performance.now()
+ if(!lastFrame||now-lastFrame>800){since=0;samples=0;grace=now+1800}
+ lastFrame=now
+ if(now<grace)return
+ if(!since){since=now;samples=0;return}
+ samples++
+ const span=now-since
+ if(span<2500)return
+ if(samples*1000<span*28&&canvas.width>1024){
+  limited=true
+  backing()
+ }
+ since=0
+}
 function backing(){
  const menu=['start','hub','depot'].includes(body.dataset.screen);
  const width=parseFloat(canvas.style.width);
  const density=window.devicePixelRatio||1;
  const limit=window.launchLobby.safe?1280:window.launchLobby.tablet?1920:menu?2880:1920;
- const unit=Math.round(Math.min(limit,Math.max(1024,width*density))/8);
+ const fast=!menu&&(renderMode===2||limited)
+ const unit=Math.round(Math.min(fast?1024:limit,Math.max(1024,width*density))/8);
  if(canvas.width!==unit*8){canvas.width=unit*8;canvas.height=unit*5}
 }
 function layout(){
@@ -107,12 +127,15 @@ window.squad={
    body.classList.toggle('practice',training)
    if(name!==body.dataset.screen&&!['field','loot'].includes(name))reset();
    const old=body.dataset.screen;body.dataset.screen=name;
+   if(name==='hub'||name==='depot')limited=false
+   if(!['field','loot'].includes(old))lastFrame=0
    if(['hub','depot'].includes(old)||['hub','depot'].includes(name))layout();
    if(!active){active=true;layout();canvas.focus()}
    paintControls()
    if(!battle())$('#controls').classList.remove('scoped','grenadier')
  },
  poll(){
+  sampleBattle()
   if(!queue.length)return ''
   // A fast tap can arrive entirely between two game frames. Keep the
   // release for the next poll so physics can observe a pressed trigger.
@@ -166,7 +189,7 @@ function preset(fingers){
   slot1:[.425,.91,.85],slot2:[.563,.91,.85],map:[.9,.145,.95],hp:[.49,.795,.9]
  }
  if(fingers>=3){buttons.fire=[.19,.205,1.3];buttons.bag=[.064,.467,.94]}
- if(fingers===4){buttons.scope=[.941,.265,1.14];buttons.map=[.684,.17,.92];buttons.pause=[.334,.08,.85]}
+ if(fingers===4){buttons.scope=[.954,.208,1.14];buttons.map=[.853,.145,.77];buttons.pause=[.334,.08,.85]}
  draft=Object.fromEntries(Object.entries(buttons).map(([id,[x,y,s]])=>[id,{x,y,s}]))
  paintControls()
 }
@@ -244,7 +267,6 @@ function place(el,v){
  }
  const x=clamp(v.x*stage.clientWidth,left+w/2,stage.clientWidth-left-w/2)
  let y=clamp(v.y*stage.clientHeight,top+h/2,stage.clientHeight-top-h/2)
- if(!draft&&body.classList.contains("practice")&&!hudKeys.includes(id)&&x+w/2>canvas.offsetLeft+canvas.clientWidth*.72&&y-h/2<canvas.offsetTop+canvas.clientHeight*.10)y=canvas.offsetTop+canvas.clientHeight*.115+h/2
  el.classList.add('placed')
  el.style.setProperty('--px',x+'px');el.style.setProperty('--py',y+'px')
  el.style.setProperty('--pw',w+'px');el.style.setProperty('--ph',h+'px')
@@ -291,6 +313,13 @@ function saveEdit(mode,page){
  send('layout',mode,page)
 }
 function configure(options){
+ const nextMode=options.render_mode||0
+ if(renderMode!==nextMode){
+  renderMode=nextMode
+  limited=false
+  lastFrame=0
+  if(active)backing()
+ }
  if(!configured&&pendingEdit){
   const {mode,page}=pendingEdit
   options.layout[mode]=page
@@ -483,8 +512,8 @@ canvas.addEventListener('pointerdown',e=>{
  if(e.pointerType==='mouse'&&!turned&&!touch)return;
  if(e.pointerType!=='mouse'&&!touch)inputMode(true);
  const pos=local(canvas,e);
- if(battle()&&body.classList.contains('practice')&&pos[1]>.018&&pos[1]<.091&&pos[0]>.728&&pos[0]<.992){
-  send('practice',pos[0]<.865?'reset':'exit');e.preventDefault();e.stopImmediatePropagation();return
+ if(battle()&&body.classList.contains('practice')&&pos[1]>.087&&pos[1]<.142&&Math.abs(pos[0]-.5)<.10){
+  send('practice',pos[0]<.5?'reset':'exit');e.preventDefault();e.stopImmediatePropagation();return
  }
  if(battle()&&!(body.dataset.screen==='loot'&&pos[0]>=.24&&pos[0]<=.48&&pos[1]>=.21&&pos[1]<=.56)){
   if(prefs.touch_mode===2&&touch&&!$('#controls').classList.contains('scoped')&&beginControl(e,canvas,'direct')){
