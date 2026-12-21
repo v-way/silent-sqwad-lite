@@ -31,10 +31,8 @@ function send(...e){
 }
 function reset(){
  endDirect();movingKey=null;
- const sweeping=owners.has('loot');
  points.clear();queue.length=0;send('reset');send('touchMode',touch);
  if(pendingEdit)send('layout',pendingEdit.mode,pendingEdit.page)
- if(sweeping)send('loot',false);
  releaseControls()
 }
 function inputMode(value){
@@ -109,6 +107,12 @@ async function landscape(){
 // These files are requested only after Godot has initialized, independently
 // of the 495 full-resolution map tiles and the gameplay collision data.
 const previews=new Map();
+const terrainWait=document.createElement('div')
+terrainWait.id='terrainWait'
+terrainWait.innerHTML='<strong>正在准备出生点</strong><span>正在绘制高清地形，请稍候</span><button hidden>返回大厅</button>'
+stage.appendChild(terrainWait)
+terrainWait.querySelector('button').onclick=()=>location.reload()
+let terrainTimeout
 let musicData=null;
 async function extra(path){
  for(let n=0;n<3;n++){
@@ -152,11 +156,21 @@ window.squad={
  zoom(){return magnification},
  context(name){
   body.dataset.context=name;
-  const words={stopAid:'取消救援',aid:'救援',stopSearch:'取消搜索',list:'物资',case:'搜索',take:'拾取',valuable:'拾取'};
+  const words={stopAid:'取消救援',aid:'救援',stopSearch:'取消搜索',list:'物资',case:'搜索',take:'拾取'};
   $('[data-op=use]').textContent=words[name]||'拾取';
  },
  screen(name,training=false){
    if(name!=='hub')showTools(false)
+   clearTimeout(terrainTimeout)
+   const back=terrainWait.querySelector('button')
+   back.hidden=true
+   if(name==='terrain'){
+    terrainWait.querySelector('span').textContent='正在绘制高清地形，请稍候'
+    terrainTimeout=setTimeout(()=>{
+     terrainWait.querySelector('span').textContent='高清地形仍在准备，已保存的地图会保留'
+     back.hidden=false
+    },18000)
+   }
    body.classList.toggle('practice',training)
    if(name!==body.dataset.screen&&!['field','loot'].includes(name))reset();
    const old=body.dataset.screen;body.dataset.screen=name;
@@ -189,7 +203,7 @@ function local(el,ev){
 // refer to the oriented stage, so rotating a phone never swaps the axes twice.
 let prefs={touch_mode:0,sensitivity:100,button_alpha:85,layout:{}}
 let draft=null,selection='move',movingKey=null,direct=null
-const labels={hp:'血条',move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'开镜',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
+const labels={hp:'血条',move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'开镜',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
 const hp=document.createElement('button')
 hp.dataset.op='hp'
 hp.ariaLabel='血条'
@@ -218,7 +232,7 @@ function preset(fingers){
  const buttons={
   move:[.145,.765,1],aim:[.856,.765,1],med:[.285,.86,.92],bag:[.285,.695,.92],
   reload:[.715,.86,.92],scope:[.921,.50,1.05],special:[.827,.50,.9],fire:[.086,.48,1.16],
-  use:[.685,.68,.9],hold:[.685,.55,.9],loot:[.685,.42,.9],pause:[.751,.087,.84],
+  use:[.685,.68,.9],hold:[.685,.55,.9],pause:[.751,.087,.84],
   slot1:[.425,.91,.85],slot2:[.563,.91,.85],map:[.9,.145,.95],hp:[.49,.795,.9]
  }
  if(fingers>=3){buttons.fire=[.19,.205,1.3];buttons.bag=[.064,.467,.94]}
@@ -311,7 +325,7 @@ function place(el,v){
  const id=targetId(el),stick=el.classList.contains('stick')
  const unit=parseFloat(stage.style.getPropertyValue(stick?(id==='aim'?'--fire-stick':'--stick'):'--u'))
  const base=Math.max(stick?64:36,Math.round(unit*v.s))
- let w=Math.min(stage.clientWidth,Math.round(base*(['hold','use','loot','slot1','slot2'].includes(id)?1.62:1)))
+ let w=Math.min(stage.clientWidth,Math.round(base*(['hold','use','slot1','slot2'].includes(id)?1.62:1)))
  let h=Math.min(stage.clientHeight,base)
  let left=0,top=0
  if(hudKeys.includes(id)){
@@ -605,7 +619,7 @@ for(const el of document.querySelectorAll('.stick,[data-op]')){
  for(const evt of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(evt,end)
 }
 // Battle input must start inside a stick. UI taps remain available for
-// looting, dragging inventory entries and marking the full map.
+// looting and dragging inventory entries.
 let dragStart=null;
 function battle(){return ['field','loot'].includes(body.dataset.screen)}
 canvas.addEventListener('pointerdown',e=>{
@@ -685,7 +699,7 @@ window.addEventListener('keydown',e=>{
  }
 },true);
 $('#drawer').onclick=e=>{if(e.target===$('#drawer'))$('#done').click()};
-$('#done').onclick=()=>{$('#drawer').hidden=true;if(active)canvas.focus()};
+$('#done').onclick=()=>{window.terrain.cancelMatch?.();$('#drawer').hidden=true;if(active)canvas.focus()};
 layout();inputMode(touch);
 // Confirm both sound modules on the actual context before selecting the driver.
 // A rejected audio permission or a blocked worklet must not abort the game.
