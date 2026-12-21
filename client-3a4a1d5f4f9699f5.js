@@ -131,11 +131,20 @@ function local(el,ev){
 // refer to the oriented stage, so rotating a phone never swaps the axes twice.
 let prefs={touch_mode:0,sensitivity:100,button_alpha:85,layout:{}}
 let draft=null,selection='move',movingKey=null,direct=null
-const labels={move:'移动',aim:'右摇杆',fire:'开火',scope:'瞄准',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
+const labels={move:'左摇杆',aim:'右摇杆',fire:'开火',scope:'瞄准',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
 const editor=document.createElement('div')
 editor.id='layoutEditor'
 editor.hidden=true
-editor.innerHTML='<b id="selectedKey"></b><button id="shrink">−</button><strong id="keySize"></strong><button id="grow">＋</button><button id="dock">移栏</button><button id="layoutReset">重置</button><button id="discardLayout">取消</button><button id="saveLayout" class="main">保存</button>'
+editor.innerHTML=`
+<div class="editHead"><b id="selectedKey"></b><button id="dock">移栏</button><button id="layoutReset">重置全部</button><button id="discardLayout">取消</button><button id="saveLayout" class="main">保存</button></div>
+<div class="editRow">大小<button id="shrink">−</button><input type="range" min="60" max="190" step="5" id="scaleKey" aria-label="按键大小"><button id="grow">＋</button><strong id="keySize"></strong></div>
+<div class="editRow">不透明度<input type="range" min="20" max="100" step="5" id="fadeKey" aria-label="按键不透明度"><strong id="keyAlpha"></strong><button id="clearKey">单键复位</button></div>
+<small>拖动左右摇杆或按钮调整位置 · 移栏可让出遮挡区域</small>`
+const arrange=document.createElement('button')
+arrange.id='arrange'
+arrange.textContent='按键布局'
+arrange.onclick=()=>{inputMode(true);editControls()}
+$('#tools').prepend(arrange)
 stage.appendChild(editor)
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
 const targets=()=>Array.from(document.querySelectorAll('#controls button,#controls .stick'))
@@ -172,11 +181,16 @@ function paintControls(){
   const id=targetId(el)
   el.dataset.label=labels[id]
   el.classList.toggle('chosenKey',!!draft&&id===selection)
+  el.style.setProperty('--key-alpha',(page[id]?.a??prefs.button_alpha)/100)
   if(page[id])place(el,page[id]);else el.classList.remove('placed')
  }
  if(draft){
   $('#selectedKey').textContent=labels[selection]
-  $('#keySize').textContent=Math.round((page[selection]?.s||1)*100)+'%'
+  const size=Math.round((page[selection]?.s||1)*100),alpha=page[selection]?.a??prefs.button_alpha
+  $('#keySize').textContent=size+'%'
+  $('#keyAlpha').textContent=alpha+'%'
+  $('#scaleKey').value=size
+  $('#fadeKey').value=alpha
  }
 }
 // Keep a pending edit until the engine has written it to this edition's
@@ -233,11 +247,14 @@ function finishEdit(save){
 }
 function resizeKey(step){
  const v=selectedSize()
- v.s=clamp(Math.round((v.s+step)*10)/10,.6,1.9)
+ v.s=clamp(Math.round((v.s+step)*100)/100,.6,1.9)
  paintControls()
 }
 $('#shrink').onclick=()=>resizeKey(-.1)
 $('#grow').onclick=()=>resizeKey(.1)
+$('#scaleKey').oninput=e=>{selectedSize().s=Number(e.target.value)/100;paintControls()}
+$('#fadeKey').oninput=e=>{selectedSize().a=Number(e.target.value);paintControls()}
+$('#clearKey').onclick=()=>{delete draft[selection];paintControls()}
 $('#dock').onclick=()=>editor.classList.toggle('lower')
 $('#layoutReset').onclick=()=>{draft={};paintControls()}
 $('#discardLayout').onclick=()=>finishEdit(false)
