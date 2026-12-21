@@ -10,8 +10,10 @@ function send(...e){
  queue.push(e)
 }
 function reset(){
+ endDirect();movingKey=null;
  const sweeping=owners.has('loot');
  points.clear();queue.length=0;send('reset');send('touchMode',touch);
+ if(pendingEdit)send('layout',pendingEdit.mode,pendingEdit.page)
  if(sweeping)send('loot',false);
  releaseControls()
 }
@@ -54,7 +56,7 @@ function layout(){
  canvas.style.top=Math.round((h-factor*800)/2)+'px';
  const hud=$('#touchHud');
  for(const k of ['top','left','width','height'])hud.style[k]=canvas.style[k];
- backing();reset()
+ backing();reset();paintControls()
 }
 async function landscape(){
  try{if(!document.fullscreenElement&&document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen()}catch{}
@@ -85,6 +87,15 @@ window.squad={
   else load()
  },
  takeMusic(){const bytes=musicData;musicData=null;return bytes},
+ configure,editControls,
+ scope(enabled,optic,grenade){
+  const panel=$('#controls')
+  panel.classList.toggle('scoped',enabled)
+  panel.classList.toggle('grenadier',grenade)
+  $('[data-op=scope]').textContent=enabled?'收镜':optic?'开镜':'瞄准'
+  aimStick.classList.remove('firing')
+  if(enabled)endDirect()
+ },
  ...window.terrain,...window.launchLobby,landscape,
  zoom(){return magnification},
  context(name){
@@ -97,13 +108,175 @@ window.squad={
    const old=body.dataset.screen;body.dataset.screen=name;
    if(['hub','depot'].includes(old)||['hub','depot'].includes(name))layout();
    if(!active){active=true;layout();canvas.focus()}
+   if(!battle())$('#controls').classList.remove('scoped','grenadier')
  },
- poll(){return queue.length?JSON.stringify(queue.splice(0)):''}
+ poll(){
+  if(!queue.length)return ''
+  // A fast tap can arrive entirely between two game frames. Keep the
+  // release for the next poll so physics can observe a pressed trigger.
+  let pressed=false
+  for(let i=0;i<queue.length;i++){
+   if(queue[i][0]!=='fire')continue
+   if(pressed&&!queue[i][1])return JSON.stringify(queue.splice(0,i))
+   pressed=queue[i][1]
+  }
+  return JSON.stringify(queue.splice(0))
+ }
 };
 function local(el,ev){
  const r=el.getBoundingClientRect();
  return turned?[(ev.clientY-r.top)/r.height,1-(ev.clientX-r.left)/r.width]:[(ev.clientX-r.left)/r.width,(ev.clientY-r.top)/r.height]
 }
+// Use the same hit targets in the editor and the match. Saved coordinates
+// refer to the oriented stage, so rotating a phone never swaps the axes twice.
+let prefs={touch_mode:0,sensitivity:100,button_alpha:85,layout:{}}
+let draft=null,selection='move',movingKey=null,direct=null
+const labels={move:'移动',aim:'右摇杆',fire:'开火',scope:'瞄准',special:'榴弹',med:'治疗',reload:'换弹',use:'拾取',hold:'按住互动',loot:'搜集',bag:'背包',pause:'暂停',map:'地图',slot1:'主武器',slot2:'副武器'}
+const editor=document.createElement('div')
+editor.id='layoutEditor'
+editor.hidden=true
+editor.innerHTML='<b id="selectedKey"></b><button id="shrink">−</button><strong id="keySize"></strong><button id="grow">＋</button><button id="dock">移栏</button><button id="layoutReset">重置</button><button id="discardLayout">取消</button><button id="saveLayout" class="main">保存</button>'
+stage.appendChild(editor)
+const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
+const targets=()=>Array.from(document.querySelectorAll('#controls button,#controls .stick'))
+const targetId=el=>el.dataset.op||el.id
+const targetFor=id=>targets().find(el=>targetId(el)===id)
+function bounds(el){
+ const r=el.getBoundingClientRect()
+ const [x,y]=local(stage,{clientX:r.x+r.width/2,clientY:r.y+r.height/2})
+ return {x,y,s:1}
+}
+function selectedSize(){
+ const el=targetFor(selection)
+ return draft[selection]||(draft[selection]=bounds(el))
+}
+function place(el,v){
+ const id=targetId(el),stick=el.classList.contains('stick')
+ const unit=parseFloat(stage.style.getPropertyValue(stick?(id==='aim'?'--fire-stick':'--stick'):'--u'))
+ const base=Math.max(stick?64:36,Math.round(unit*v.s))
+ const w=Math.min(stage.clientWidth,Math.round(base*(['hold','use','loot','slot1','slot2'].includes(id)?1.62:1)))
+ const h=Math.min(stage.clientHeight,base)
+ const x=clamp(v.x*stage.clientWidth,w/2,stage.clientWidth-w/2)
+ const y=clamp(v.y*stage.clientHeight,h/2,stage.clientHeight-h/2)
+ el.classList.add('placed')
+ el.style.setProperty('--px',x+'px');el.style.setProperty('--py',y+'px')
+ el.style.setProperty('--pw',w+'px');el.style.setProperty('--ph',h+'px')
+ el.style.setProperty('--fs',clamp(h*.30,11,20)+'px')
+}
+function paintControls(){
+ const controls=$('#controls'),mode=prefs.touch_mode
+ controls.dataset.scheme=mode
+ controls.style.setProperty('--alpha',prefs.button_alpha/100)
+ const page=draft||prefs.layout[mode]||{}
+ for(const el of targets()){
+  const id=targetId(el)
+  el.dataset.label=labels[id]
+  el.classList.toggle('chosenKey',!!draft&&id===selection)
+  if(page[id])place(el,page[id]);else el.classList.remove('placed')
+ }
+ if(draft){
+  $('#selectedKey').textContent=labels[selection]
+  $('#keySize').textContent=Math.round((page[selection]?.s||1)*100)+'%'
+ }
+}
+// Keep a pending edit until the engine has written it to this edition's
+// filesystem. Reloading immediately after Save must not discard the change.
+const editKey='sqwad.pendingLayout.'+(window.SQ?.delivery?.edition||location.pathname)
+let configured=false,pendingEdit=null
+try{
+ const saved=JSON.parse(localStorage.getItem(editKey))
+ if(saved&&[0,1,2].includes(saved.mode)&&saved.page&&typeof saved.page==='object'&&
+    Object.entries(saved.page).every(([id,v])=>Object.hasOwn(labels,id)&&v&&
+     [v.x,v.y,v.s].every(Number.isFinite)&&v.s>=.6&&v.s<=1.9))pendingEdit=saved
+}catch{}
+function saveEdit(mode,page){
+ pendingEdit={mode,page}
+ try{localStorage.setItem(editKey,JSON.stringify(pendingEdit))}catch{}
+ send('layout',mode,page)
+}
+function configure(options){
+ if(!configured&&pendingEdit){
+  const {mode,page}=pendingEdit
+  options.layout[mode]=page
+  send('layout',mode,page)
+ }else if(configured){
+  const edit=pendingEdit
+  window.squadSaveSettings?.(()=>{
+   if(!edit||edit!==pendingEdit)return
+   pendingEdit=null
+   try{if(localStorage.getItem(editKey)===JSON.stringify(edit))localStorage.removeItem(editKey)}catch{}
+  })
+ }
+ configured=true
+ prefs=options
+ paintControls()
+}
+function editControls(){
+ reset()
+ selection='move'
+ draft=JSON.parse(JSON.stringify(prefs.layout[prefs.touch_mode]||{}))
+ stage.classList.add('editing')
+ editor.hidden=false
+ editor.classList.remove('lower')
+ paintControls()
+}
+function finishEdit(save){
+ if(!draft)return
+ if(save){
+  prefs.layout[prefs.touch_mode]=draft
+  saveEdit(prefs.touch_mode,draft)
+ }
+ draft=null;movingKey=null;editor.hidden=true
+ stage.classList.remove('editing')
+ paintControls()
+ canvas.focus()
+}
+function resizeKey(step){
+ const v=selectedSize()
+ v.s=clamp(Math.round((v.s+step)*10)/10,.6,1.9)
+ paintControls()
+}
+$('#shrink').onclick=()=>resizeKey(-.1)
+$('#grow').onclick=()=>resizeKey(.1)
+$('#dock').onclick=()=>editor.classList.toggle('lower')
+$('#layoutReset').onclick=()=>{draft={};paintControls()}
+$('#discardLayout').onclick=()=>finishEdit(false)
+$('#saveLayout').onclick=()=>finishEdit(true)
+window.addEventListener('keydown',e=>{
+ if(!draft)return
+ e.stopImmediatePropagation();e.preventDefault()
+ if(e.key==='Escape')finishEdit(false)
+},true)
+function editPointer(e,el){
+ if(!draft)return false
+ e.preventDefault();e.stopImmediatePropagation()
+ if(e.type==='pointerdown'&&!movingKey){
+  selection=targetId(el)
+  const [x,y]=local(stage,e),v=bounds(el)
+  movingKey={pointer:e.pointerId,dx:v.x-x,dy:v.y-y}
+  el.setPointerCapture(e.pointerId)
+  paintControls()
+ }else if(movingKey?.pointer===e.pointerId){
+  if(e.type==='pointermove'){
+   const [x,y]=local(stage,e),v=selectedSize()
+   v.x=clamp(x+movingKey.dx,0,1);v.y=clamp(y+movingKey.dy,0,1)
+   paintControls()
+  }else movingKey=null
+ }
+ return true
+}
+function aimAt(pos,fire){
+ const x=(pos[0]-.5)*canvas.clientWidth,y=(pos[1]-.5)*canvas.clientHeight
+ if(Math.hypot(x,y)<5){send('aim',0,0,false);return}
+ send('aim',x,y,fire)
+}
+function endDirect(){
+ if(!direct)return
+ clearTimeout(direct.timer)
+ points.delete(direct.id);owners.delete('direct')
+ direct=null;send('aim',0,0,false)
+}
+
 const moveStick=$('#move'),aimStick=$('#aim');
 const owners=new Map();
 function beginControl(e,el,role){
@@ -111,7 +284,7 @@ function beginControl(e,el,role){
  owners.set(role,e.pointerId);claim(el,e);return true
 }
 function resting(el){
- el.classList.remove('pressed','firing','directed');
+ el._bearing=null;el.classList.remove('pressed','firing','directed');
  el.querySelector('i').style.transform='';
 
 }
@@ -132,13 +305,20 @@ function vector(el,x,y){
   el.classList.toggle('directed',power>0);
   if(power>0)el.style.setProperty('--bearing',Math.atan2(y,x)+'rad')
  }
- const fire=!isMove&&mag>1;
+ const fire=!isMove&&prefs.touch_mode===0&&mag>1&&!$('#controls').classList.contains('scoped');
  el.classList.toggle('firing',fire);
  send(el.id,x,y,fire)
 }
 function stick(el,e){
  const [x,y]=local(el,e);
- vector(el,x*2-1,y*2-1)
+ const dx=x*2-1,dy=y*2-1
+ if(el===aimStick){
+  const d=Math.hypot(dx,dy),theta=Math.atan2(dy,dx)
+  if(el._bearing==null||d<.08)el._bearing=theta
+  const delta=Math.atan2(Math.sin(theta-el._bearing),Math.cos(theta-el._bearing))
+  el._bearing+=delta*Math.min(1,prefs.sensitivity/175)
+  vector(el,d*Math.cos(el._bearing),d*Math.sin(el._bearing))
+ }else vector(el,dx,dy)
 }
 function claim(el,e){
  if(e.cancelable)e.preventDefault();e.stopPropagation();points.set(e.pointerId,el);
@@ -147,6 +327,7 @@ function claim(el,e){
 for(const el of document.querySelectorAll('.stick,[data-op]')){
  const role=el.dataset.op||el.id;
  el.addEventListener('pointerdown',e=>{
+   if(editPointer(e,el))return;
    if(!el.dataset.op){
     const [x,y]=local(el,e);
     if(Math.hypot(x-.5,y-.5)>.5)return
@@ -156,10 +337,12 @@ for(const el of document.querySelectorAll('.stick,[data-op]')){
    if(el.dataset.op)send(el.dataset.op,true);else stick(el,e)
  });
  el.addEventListener('pointermove',e=>{
+  if(editPointer(e,el))return;
   if(points.get(e.pointerId)!==el||el.dataset.op)return;
   stick(el,e)
  });
  function end(e){
+   if(editPointer(e,el))return;
    if(points.get(e.pointerId)!==el)return;
    points.delete(e.pointerId);owners.delete(role);
    if(el.dataset.op){el.classList.remove('pressed');send(el.dataset.op,false)}
@@ -174,10 +357,19 @@ for(const el of document.querySelectorAll('.stick,[data-op]')){
 let dragStart=null;
 function battle(){return ['field','loot'].includes(body.dataset.screen)}
 canvas.addEventListener('pointerdown',e=>{
+ if(draft){e.preventDefault();e.stopImmediatePropagation();return}
  if(e.pointerType==='mouse'&&!turned&&!touch)return;
  if(e.pointerType!=='mouse'&&!touch)inputMode(true);
  const pos=local(canvas,e);
  if(battle()&&!(body.dataset.screen==='loot'&&pos[0]>=.24&&pos[0]<=.48&&pos[1]>=.21&&pos[1]<=.56)){
+  if(prefs.touch_mode===2&&touch&&!$('#controls').classList.contains('scoped')&&beginControl(e,canvas,'direct')){
+   const state=direct={id:e.pointerId,pos,fire:false}
+   aimAt(pos,false)
+   state.timer=setTimeout(()=>{
+    if(direct!==state||!battle())return
+    state.fire=true;aimAt(state.pos,true)
+   },155)
+  }
   e.preventDefault();e.stopImmediatePropagation();return
  }
  if(!beginControl(e,canvas,'cursor'))return;
@@ -185,6 +377,14 @@ canvas.addEventListener('pointerdown',e=>{
 },true);
 for(const evt of ['pointermove','pointerup','pointercancel','lostpointercapture']){
  canvas.addEventListener(evt,e=>{
+  if(direct?.id===e.pointerId){
+   if(evt==='pointermove'){
+    direct.pos=local(canvas,e)
+    aimAt(direct.pos,direct.fire)
+   }else endDirect()
+   if(e.cancelable)e.preventDefault()
+   e.stopImmediatePropagation();return
+  }
   if(points.get(e.pointerId)!==canvas){
    if(touch&&battle()){if(e.cancelable)e.preventDefault();e.stopImmediatePropagation()}
    return
