@@ -578,7 +578,7 @@ function vector(el,x,y){
 function stick(el,e){
  const [x,y]=local(el,e);
  const dx=x*2-1,dy=y*2-1
- if(el===aimStick){
+ if(el===aimStick&&!$('#controls').classList.contains('scoped')){
   const d=Math.hypot(dx,dy),theta=Math.atan2(dy,dx)
   if(el._bearing==null||d<.08)el._bearing=theta
   const delta=Math.atan2(Math.sin(theta-el._bearing),Math.cos(theta-el._bearing))
