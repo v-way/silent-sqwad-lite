@@ -3,7 +3,7 @@
 // Keep a one-pixel apron on every side, including across worker boundaries.
 function raster(name,s,tex,index){
  const frost=name==='frost', scale=frost?1:.5
- const [ww,wh]=s.size,tw=frost?1536:1280,th=frost?1600:1080,cols=ww/tw
+ const [ww,wh]=s.size,tw=frost?1536:name==='school'?1360:1280,th=frost?1600:name==='school'?1008:1080,cols=ww/tw
  const left=index%cols*tw,top=Math.floor(index/cols)*th
  const x0=left*scale-1,y0=top*scale-1,W=tw*scale+2,H=th*scale+2,N=W*H
  const lanes=new Float32Array(N).fill(999),edge=new Float32Array(N).fill(999)
@@ -186,6 +186,20 @@ function snow(x,y,p){
     rgb=sample(x,y,(Math.floor(y*scale)-y0)*W+Math.floor(x*scale)-x0)
    bytes[o++]=rgb>>16;bytes[o++]=rgb>>8;bytes[o++]=rgb
   }
+ }
+ // The campus track crosses tile boundaries. Blend in world coordinates,
+ // including the one-pixel apron used by linear filtering.
+ if(name==='school'){
+  const tint=[.84,.92,.96]
+  for(let y=Math.max(0,511-top);y<Math.min(th+2,2821-top);y++)
+   for(let x=Math.max(0,6011-left);x<Math.min(tw+2,7571-left);x++){
+    const a=left+x-6011,b=top+y-511
+    const mix=Math.min(1,a/72,(1559-a)/72,b/18,(2309-b)/18)
+    for(let c=0;c<3;c++){
+     const p=(y*(tw+2)+x)*3+c
+     bytes[p]=bytes[p]*(1-mix)+tex.track[(b*1560+a)*3+c]*mix*tint[c]
+    }
+   }
  }
  return bytes
 }
